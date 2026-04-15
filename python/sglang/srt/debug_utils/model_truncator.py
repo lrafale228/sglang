@@ -1,7 +1,8 @@
 # This file also references Slime :: fp8_cast_bf16.py
+import glob
 import json
-import os
 import re
+import shutil
 from argparse import ArgumentParser
 from pathlib import Path
 from typing import Dict
@@ -19,7 +20,12 @@ def main(args):
     dir_output.mkdir(parents=True, exist_ok=True)
 
     for pattern in ["generation_config.json", "*.py", "tokenizer*"]:
-        os.system(f"cp -rf {dir_input}/{pattern} {dir_output}")
+        for src in glob.glob(str(dir_input / pattern)):
+            dst = dir_output / Path(src).name
+            if Path(src).is_dir():
+                shutil.copytree(src, dst, dirs_exist_ok=True)
+            else:
+                shutil.copy2(src, dst)
 
     _transform_json(
         dir_input,

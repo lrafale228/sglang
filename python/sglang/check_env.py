@@ -262,9 +262,7 @@ class HIPEnv(BaseEnv):
         try:
             hipcc = os.path.join(ROCM_HOME, "bin/hipcc")
             hipcc_output = (
-                subprocess.check_output(f'"{hipcc}" --version', shell=True)
-                .decode("utf-8")
-                .strip()
+                subprocess.check_output([hipcc, "--version"]).decode("utf-8").strip()
             )
             return {
                 "HIPCC": hipcc_output[
@@ -458,9 +456,7 @@ class MUSAEnv(BaseEnv):
         try:
             mcc = os.path.join(MUSA_HOME, "bin/mcc")
             mcc_output = (
-                subprocess.check_output(f'"{mcc}" --version', shell=True)
-                .decode("utf-8")
-                .strip()
+                subprocess.check_output([mcc, "--version"]).decode("utf-8").strip()
             )
             return {
                 "MCC": mcc_output[

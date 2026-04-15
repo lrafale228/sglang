@@ -355,7 +355,7 @@ app = FastAPI(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
-    allow_credentials=True,
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -364,6 +364,37 @@ app.add_middleware(
 from sglang.srt.entrypoints.v1_loads import router as v1_loads_router
 
 app.include_router(v1_loads_router)
+
+
+def _configure_cors(target_app, server_args):
+    """Configure CORS middleware from server_args, replacing the module-level default.
+
+    Security: ``allow_credentials`` is only enabled when explicit (non-wildcard)
+    origins are provided.  Combining ``allow_origins=["*"]`` with
+    ``allow_credentials=True`` is a known anti-pattern that lets any website make
+    authenticated cross-origin requests.
+    """
+
+    origins = (
+        server_args.cors_allow_origins
+        if server_args.cors_allow_origins is not None
+        else ["*"]
+    )
+    is_wildcard = origins == ["*"]
+
+    # Remove the module-level CORS middleware so it is not applied twice.
+    target_app.user_middleware = [
+        m for m in target_app.user_middleware if m.cls is not CORSMiddleware
+    ]
+    target_app.add_middleware(
+        CORSMiddleware,
+        allow_origins=origins,
+        allow_credentials=not is_wildcard,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+    # Force Starlette to rebuild the middleware stack on the next request.
+    target_app.middleware_stack = None
 
 
 @app.exception_handler(HTTPException)
@@ -1866,6 +1897,9 @@ def launch_server(
 
     if server_args.enable_metrics:
         add_prometheus_track_response_middleware(app)
+
+    # Configure CORS from server_args, replacing the module-level default.
+    _configure_cors(app, server_args)
 
     # Pass additional arguments to the lifespan function.
     # They will be used for additional initialization setups.
