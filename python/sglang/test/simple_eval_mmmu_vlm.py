@@ -5,6 +5,7 @@ MMMU evaluation for VLMs using the run_eval simple-evals interface.
 
 from __future__ import annotations
 
+import ast
 import base64
 import io
 import re
@@ -139,7 +140,7 @@ class MMMUVLMEval(Eval):
                     options = (
                         raw_options
                         if isinstance(raw_options, list)
-                        else list(eval(raw_options))
+                        else list(ast.literal_eval(raw_options))
                     )
                     if isinstance(options, list) and len(options) > 0:
                         index2ans, all_choices = self._build_mc_mapping(options)

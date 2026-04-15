@@ -398,6 +398,9 @@ class ServerArgs:
     export_metrics_to_file: bool = False
     export_metrics_to_file_dir: Optional[str] = None
 
+    # CORS
+    cors_allow_origins: Optional[List[str]] = None
+
     # API related
     api_key: Optional[str] = None
     admin_api_key: Optional[str] = None
@@ -3521,6 +3524,18 @@ class ServerArgs:
             type=str,
             default=ServerArgs.export_metrics_to_file_dir,
             help="Directory path for writing performance metrics files (required when --export-metrics-to-file is enabled).",
+        )
+
+        # CORS
+        parser.add_argument(
+            "--cors-allow-origins",
+            type=json_list_type,
+            default=ServerArgs.cors_allow_origins,
+            help=(
+                "Allowed origins for CORS as a JSON list, e.g. '[\"https://example.com\"]'. "
+                "Defaults to None which allows all origins without credentials. "
+                "When specific origins are provided, credentials (cookies, auth headers) are allowed."
+            ),
         )
 
         # API related

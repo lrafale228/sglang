@@ -1,6 +1,7 @@
 """This file contains the SGL programs used for unit testing."""
 
 import json
+import operator
 import re
 import time
 
@@ -183,8 +184,37 @@ def test_expert_answer(check_answer=True):
 
 
 def test_tool_use():
+    import ast
+
+    _SAFE_MATH_OPS = {
+        ast.Add: operator.add,
+        ast.Sub: operator.sub,
+        ast.Mult: operator.mul,
+        ast.Div: operator.truediv,
+        ast.FloorDiv: operator.floordiv,
+        ast.Mod: operator.mod,
+        ast.Pow: operator.pow,
+        ast.USub: operator.neg,
+        ast.UAdd: operator.pos,
+    }
+
+    def _safe_eval_node(node):
+        """Recursively evaluate an AST node supporting only arithmetic."""
+        if isinstance(node, ast.Expression):
+            return _safe_eval_node(node.body)
+        if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
+            return node.value
+        if isinstance(node, ast.BinOp) and type(node.op) in _SAFE_MATH_OPS:
+            left = _safe_eval_node(node.left)
+            right = _safe_eval_node(node.right)
+            return _SAFE_MATH_OPS[type(node.op)](left, right)
+        if isinstance(node, ast.UnaryOp) and type(node.op) in _SAFE_MATH_OPS:
+            return _SAFE_MATH_OPS[type(node.op)](_safe_eval_node(node.operand))
+        raise ValueError(f"Unsupported expression: {ast.dump(node)}")
+
     def calculate(expression):
-        return f"{eval(expression)}"
+        tree = ast.parse(expression.strip(), mode="eval")
+        return f"{_safe_eval_node(tree)}"
 
     @sgl.function
     def tool_use(s, lhs, rhs):
