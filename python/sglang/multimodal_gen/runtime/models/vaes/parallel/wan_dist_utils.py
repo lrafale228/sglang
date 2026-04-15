@@ -50,12 +50,11 @@ def tensor_chunk(x: torch.Tensor, dim: int = -2, world_size: int = 1, rank: int 
         return None
     if world_size <= 1:
         return x
-    len_to_padding = (int(math.ceil(x.shape[dim] / world_size)) * world_size) - x.shape[
-        dim
-    ]
+    chunk_size = int(math.ceil(x.shape[dim] / world_size))
+    len_to_padding = chunk_size * world_size - x.shape[dim]
     if len_to_padding != 0:
         x = tensor_pad(x, len_to_padding, dim=dim)
-    return torch.chunk(x, world_size, dim=dim)[rank]
+    return x.narrow(dim, rank * chunk_size, chunk_size)
 
 
 def split_for_parallel_encode(
@@ -111,6 +110,46 @@ def _ensure_recv_buf(
     ):
         return torch.empty_like(reference)
     return recv_buf
+
+
+def _compute_conv_trim_params(
+    local_height: int,
+    rank: int,
+    world_size: int,
+    height_halo_size: int,
+    height_pad_top: int,
+    height_pad_bottom: int,
+    kernel_h: int,
+    stride_h: int,
+) -> tuple[int, int, int]:
+    """Pre-compute trim parameters for distributed convolution output.
+
+    Returns:
+        (shift, start, upper_bound) where the convolution output should be
+        trimmed to ``out[..., start:min(upper_bound, out_h), :]``.
+    """
+    global_start = rank * local_height
+    shift = 0
+    if height_halo_size > 0 and stride_h > 1:
+        shift = (global_start - height_halo_size + height_pad_top) % stride_h
+        if shift:
+            global_start += shift
+
+    global_height = local_height * world_size
+    min_i = math.ceil(
+        ((-height_pad_top) - (global_start - height_halo_size)) / stride_h
+    )
+    max_i = math.floor(
+        (
+            (global_height - 1 + height_pad_bottom)
+            - (kernel_h - 1)
+            - (global_start - height_halo_size)
+        )
+        / stride_h
+    )
+    start = max(min_i, 0)
+    upper_bound = max_i + 1
+    return shift, start, upper_bound
 
 
 def halo_exchange(
@@ -201,6 +240,7 @@ class WanDistConv2d(nn.Conv2d):
         self._halo_recv_bottom_buf: torch.Tensor | None = None
         self.rank = get_sp_parallel_rank()
         self.world_size = get_sp_world_size()
+        self._trim_cache: dict[int, tuple[int, int, int]] = {}
 
     def forward(self, x):
         x = F.pad(x, self._padding)
@@ -212,32 +252,31 @@ class WanDistConv2d(nn.Conv2d):
             recv_bottom_buf=self._halo_recv_bottom_buf,
         )
 
-        pad_top = self.height_pad_top
-        stride = self.stride[-2]
-        global_start = self.rank * x.shape[-2]
-        if self.height_halo_size > 0 and stride > 1:
-            shift = (global_start - self.height_halo_size + pad_top) % stride
-            if shift:
-                x_padded = x_padded[..., shift:, :]
-                global_start += shift
+        local_height = x.shape[-2]
+        trim_params = self._trim_cache.get(local_height)
+        if trim_params is None:
+            trim_params = _compute_conv_trim_params(
+                local_height,
+                self.rank,
+                self.world_size,
+                self.height_halo_size,
+                self.height_pad_top,
+                self.height_pad_bottom,
+                self.kernel_size[-2],
+                self.stride[-2],
+            )
+            self._trim_cache[local_height] = trim_params
+        shift, start, upper_bound = trim_params
+
+        if shift:
+            x_padded = x_padded[..., shift:, :]
 
         out = super().forward(x_padded)
 
         if self.height_halo_size == 0:
             return out
 
-        local_height = x.shape[-2]
-        global_height = local_height * self.world_size
-        halo = self.height_halo_size
-        pad_bottom = self.height_pad_bottom
-        kernel = self.kernel_size[-2]
-        min_i = math.ceil(((-pad_top) - (global_start - halo)) / stride)
-        max_i = math.floor(
-            ((global_height - 1 + pad_bottom) - (kernel - 1) - (global_start - halo))
-            / stride
-        )
-        start = max(min_i, 0)
-        end = min(max_i + 1, out.shape[-2])
+        end = min(upper_bound, out.shape[-2])
         if start != 0 or end != out.shape[-2]:
             out = out[..., start:end, :]
 
@@ -290,6 +329,7 @@ class WanDistCausalConv3d(nn.Conv3d):
         self._halo_recv_bottom_buf: torch.Tensor | None = None
         self.rank = get_sp_parallel_rank()
         self.world_size = get_sp_world_size()
+        self._trim_cache: dict[int, tuple[int, int, int]] = {}
 
     def forward(self, x, cache_x=None):
         padding = list(self._padding)
@@ -311,32 +351,31 @@ class WanDistCausalConv3d(nn.Conv3d):
             recv_bottom_buf=self._halo_recv_bottom_buf,
         )
 
-        pad_top = self.height_pad_top
-        stride = self.stride[-2]
-        global_start = self.rank * x.shape[-2]
-        if self.height_halo_size > 0 and stride > 1:
-            shift = (global_start - self.height_halo_size + pad_top) % stride
-            if shift:
-                x_padded = x_padded[..., shift:, :]
-                global_start += shift
+        local_height = x.shape[-2]
+        trim_params = self._trim_cache.get(local_height)
+        if trim_params is None:
+            trim_params = _compute_conv_trim_params(
+                local_height,
+                self.rank,
+                self.world_size,
+                self.height_halo_size,
+                self.height_pad_top,
+                self.height_pad_bottom,
+                self.kernel_size[-2],
+                self.stride[-2],
+            )
+            self._trim_cache[local_height] = trim_params
+        shift, start, upper_bound = trim_params
+
+        if shift:
+            x_padded = x_padded[..., shift:, :]
 
         out = super().forward(x_padded)
 
         if self.height_halo_size == 0:
             return out
 
-        local_height = x.shape[-2]
-        global_height = local_height * self.world_size
-        halo = self.height_halo_size
-        pad_bottom = self.height_pad_bottom
-        kernel = self.kernel_size[-2]
-        min_i = math.ceil(((-pad_top) - (global_start - halo)) / stride)
-        max_i = math.floor(
-            ((global_height - 1 + pad_bottom) - (kernel - 1) - (global_start - halo))
-            / stride
-        )
-        start = max(min_i, 0)
-        end = min(max_i + 1, out.shape[-2])
+        end = min(upper_bound, out.shape[-2])
         if start != 0 or end != out.shape[-2]:
             out = out[..., start:end, :]
 
@@ -485,7 +524,8 @@ class WanDistAttentionBlock(nn.Module):
             x = x.contiguous()
         x = attention_block_forward(self, x)
         if self.world_size > 1:
-            x = torch.chunk(x, self.world_size, dim=-2)[self.rank]
+            local_h = x.shape[-2] // self.world_size
+            x = x.narrow(-2, self.rank * local_h, local_h)
 
         return x
 
